@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(ByteFetch VERSION 0.6.0 LANGUAGES CXX)
+project(ByteFetch VERSION 0.7.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -126,3 +126,32 @@ set_tests_properties(
     worker_pool
     PROPERTIES TIMEOUT 15
 )
+
+
+# Phase 7 - Persistent download manager
+
+find_package(SQLite3 REQUIRED)
+
+target_sources(bytefetch PRIVATE
+    src/network/queue.cpp
+)
+
+target_link_libraries(bytefetch PRIVATE
+    SQLite::SQLite3
+)
+
+if(Python3_Interpreter_FOUND)
+
+    add_test(
+        NAME queue
+        COMMAND ${Python3_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/queue_test.py"
+        $<TARGET_FILE:bytefetch>
+    )
+
+    set_tests_properties(
+        queue
+        PROPERTIES TIMEOUT 30
+    )
+
+endif()

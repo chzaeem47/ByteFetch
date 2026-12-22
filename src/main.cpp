@@ -1,3 +1,4 @@
+#include "queue.hpp"
 #include "http.hpp"
 #include "explorer.hpp"
 #include "github.hpp"
@@ -25,12 +26,18 @@ int main(int argc, char** argv) {
         if (cmd == "--help" || cmd == "-h") {
 
             std::cout
-                << "ByteFetch 0.6 | libcurl "
+                << "ByteFetch 0.7 | libcurl "
                 << curl_version_info(CURLVERSION_NOW)->version
                 << " | zlib "
                 << zlibVersion()
                 << "\n\n"
 
+                << "bytefetch queue add URL FILENAME\n"
+                << "bytefetch queue list\n"
+                << "bytefetch queue run\n"
+                << "bytefetch queue pause ID\n"
+                << "bytefetch queue resume ID\n"
+                << "bytefetch queue cancel ID\n"
                 << "bytefetch probe URL\n"
 
                 << "bytefetch download URL [filename]\n"
@@ -46,6 +53,11 @@ int main(int argc, char** argv) {
                 << "bytefetch github file REPO PATH [BRANCH]\n"
 
                 << "bytefetch github folder REPO PATH [BRANCH]\n";
+        }
+
+        else if (cmd == "queue") {
+
+            bytefetch::queueCommand(argc, argv);
         }
 
         // HTTP Range detection
