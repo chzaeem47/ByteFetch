@@ -33,9 +33,17 @@ dist/
 .vscode/
 
 # Logs
-*.logByteFetch-Resume.sh
+*.log
+ByteFetch-Resume.sh
 ByteFetch-Resume.sh
 
 /.media/
 __pycache__/
 *.pyc
+
+# Release frontend and private runtime files
+!frontend/dist/
+!frontend/dist/**
+/samples/
+/.media/
+/downloads/
