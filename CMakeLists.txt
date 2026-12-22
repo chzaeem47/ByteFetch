@@ -194,3 +194,58 @@ set_tests_properties(
     media
     PROPERTIES TIMEOUT 120
 )
+
+
+# Phase 10 - ByteFetch Local REST API
+
+set(
+    HTTP_HEADER
+    "${CMAKE_BINARY_DIR}/vendor/httplib.h"
+)
+
+file(
+    MAKE_DIRECTORY
+    "${CMAKE_BINARY_DIR}/vendor"
+)
+
+file(
+    DOWNLOAD
+    "https://raw.githubusercontent.com/yhirose/cpp-httplib/v0.28.0/httplib.h"
+    "${HTTP_HEADER}"
+    TLS_VERIFY ON
+    EXPECTED_HASH SHA256=9e5cafaa227dad5c10e837990a736cecaff03258f50d37067cedeee1dba5d344
+)
+
+add_executable(
+    bytefetch_api
+    src/api.cpp
+)
+
+target_include_directories(
+    bytefetch_api PRIVATE
+    "${CMAKE_BINARY_DIR}/vendor"
+    ${JSON_INCLUDE_DIR}
+)
+
+target_link_libraries(
+    bytefetch_api PRIVATE
+    SQLite::SQLite3
+    Threads::Threads
+)
+
+add_dependencies(
+    bytefetch_api
+    bytefetch
+)
+
+add_test(
+    NAME api
+    COMMAND ${Python3_EXECUTABLE}
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/api_test.py"
+    $<TARGET_FILE:bytefetch_api>
+)
+
+set_tests_properties(
+    api
+    PROPERTIES TIMEOUT 35
+)
