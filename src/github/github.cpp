@@ -1,3 +1,6 @@
+#include "worker_pool.hpp"
+#include <chrono>
+#include <set>
 #include "github.hpp"
 
 #include <curl/curl.h>
@@ -88,7 +91,8 @@ string get(const string& url) {
     set(CURLOPT_FOLLOWLOCATION, 1L);
     set(CURLOPT_REDIR_PROTOCOLS_STR, "https");
     set(CURLOPT_MAXREDIRS, 5L);
-    set(CURLOPT_USERAGENT, "ByteFetch/0.5");
+    set(CURLOPT_NOSIGNAL, 1L);
+    set(CURLOPT_USERAGENT, "ByteFetch/0.6");
     set(CURLOPT_CONNECTTIMEOUT, 15L);
     set(CURLOPT_TIMEOUT, 120L);
 
@@ -446,59 +450,122 @@ void run(
 
     try {
 
-        for (const auto& [path, size] : files) {
+        const char* env =
+            std::getenv("BYTEFETCH_WORKERS");
 
-            // Download only selected files
-            auto body = get(
-                "https://raw.githubusercontent.com/" +
-                repo +
-                "/" +
-                commit +
-                "/" +
-                encode(path, true)
+        string setting = env ? env : "4";
+
+        if (
+            setting.size() != 1 ||
+            setting[0] < '1' ||
+            setting[0] > '8'
+        ) {
+
+            throw Error(
+                "BYTEFETCH_WORKERS must be 1 to 8"
             );
-
-            // Verify file size
-            if (body.size() != size) {
-
-                throw Error(
-                    "Size mismatch or Git LFS: " + path
-                );
-            }
-
-            auto output = fs::path(dest) / path;
-
-            // Preserve directory structure
-            fs::create_directories(
-                output.parent_path()
-            );
-
-            if (fs::exists(output)) {
-                throw Error("Duplicate filename");
-            }
-
-            std::ofstream out;
-
-            out.exceptions(
-                std::ios::failbit |
-                std::ios::badbit
-            );
-
-            out.open(output, std::ios::binary);
-
-            out.write(
-                body.data(),
-                body.size()
-            );
-
-            out.close();
-
-            std::cout << "[OK] "
-                      << path
-                      << " ("
-                      << size
-                      << " bytes)\n";
         }
+
+        size_t workers = std::min(
+            files.size(),
+            size_t(setting[0] - '0')
+        );
+
+        std::cout << "Workers: "
+                  << workers
+                  << '\n';
+
+        // Prepare output directories
+        std::set<string> seen;
+
+        for (const auto& f : files) {
+
+            if (!seen.insert(f.first).second) {
+                throw Error("Duplicate path");
+            }
+
+            fs::create_directories(
+                (fs::path(dest) / f.first).parent_path()
+            );
+        }
+
+        auto start =
+            std::chrono::steady_clock::now();
+
+        std::mutex log;
+
+        // Parallel GitHub downloads
+        parallelJobs(
+            files.size(),
+            workers,
+            [&](size_t i) {
+
+                const auto& [path, size] = files[i];
+
+                auto body = get(
+                    "https://raw.githubusercontent.com/" +
+                    repo +
+                    "/" +
+                    commit +
+                    "/" +
+                    encode(path, true)
+                );
+
+                if (body.size() != size) {
+
+                    throw Error(
+                        "Size mismatch or Git LFS: " + path
+                    );
+                }
+
+                auto output =
+                    fs::path(dest) / path;
+
+                if (fs::exists(output)) {
+
+                    throw Error(
+                        "Duplicate file: " + path
+                    );
+                }
+
+                std::ofstream out;
+
+                out.exceptions(
+                    std::ios::failbit |
+                    std::ios::badbit
+                );
+
+                out.open(
+                    output,
+                    std::ios::binary
+                );
+
+                out.write(
+                    body.data(),
+                    body.size()
+                );
+
+                out.close();
+
+                // Synchronize console output
+                std::lock_guard guard(log);
+
+                std::cout
+                    << "[OK] "
+                    << path
+                    << " ("
+                    << size
+                    << " bytes)\n";
+            }
+        );
+
+        std::chrono::duration<double> elapsed =
+            std::chrono::steady_clock::now() - start;
+
+        std::cout
+            << "Transfer time: "
+            << elapsed.count()
+            << " seconds\n";
 
     } catch (...) {
 

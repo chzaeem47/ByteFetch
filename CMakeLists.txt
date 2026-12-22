@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(ByteFetch VERSION 0.5.0 LANGUAGES CXX)
+project(ByteFetch VERSION 0.6.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -101,4 +101,28 @@ add_test(
 set_tests_properties(
     reject_path
     PROPERTIES WILL_FAIL TRUE
+)
+
+# Phase 6 - Thread pool testing
+add_executable(
+    pool_test
+    tests/pool_test.cpp
+)
+
+target_include_directories(
+    pool_test PRIVATE include
+)
+
+target_link_libraries(
+    pool_test PRIVATE Threads::Threads
+)
+
+add_test(
+    NAME worker_pool
+    COMMAND pool_test
+)
+
+set_tests_properties(
+    worker_pool
+    PROPERTIES TIMEOUT 15
 )

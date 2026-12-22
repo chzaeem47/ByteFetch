@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
         if (cmd == "--help" || cmd == "-h") {
 
             std::cout
-                << "ByteFetch 0.5 | libcurl "
+                << "ByteFetch 0.6 | libcurl "
                 << curl_version_info(CURLVERSION_NOW)->version
                 << " | zlib "
                 << zlibVersion()
