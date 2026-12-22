@@ -1,0 +1,24 @@
+===== SELECTIVE ZIP EXTRACTION =====
+
+Connecting to remote archive...
+Selected entries: 1
+Starting selective download...
+
+[CRC OK] notes/readme.txt
+
+========================================
+       EXTRACTION COMPLETED
+========================================
+Files downloaded: 1
+Saved in: downloads/ByteFetch-9NUpIR
+Original archive size: 10486037 bytes
+Actual payload downloaded: 239 bytes
+Extracted size: 4096 bytes
+Payload savings: 100.00%
+========================================
+
+===== PERFORMANCE RESULTS =====
+sequential: 0.869 seconds
+parallel: 0.238 seconds
+Speedup: 3.66x
+File integrity: PASS
