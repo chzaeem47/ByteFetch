@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
             std::cout << "       Intelligent Download Manager     \n";
             std::cout << "========================================\n";
 
-            std::cout << "\nVersion: 0.3\n";
+            std::cout << "\nVersion: 0.4\n";
 
             std::cout << "libcurl: "
                       << curl_version_info(CURLVERSION_NOW)->version
@@ -43,13 +43,15 @@ int main(int argc, char** argv) {
 
             std::cout << "Available Commands:\n\n";
 
-            std::cout << "  bytefetch probe URL\n";
+            std::cout << "  bytefetch probe URL\n\n";
 
-            std::cout << "  bytefetch download URL [filename]\n";
+            std::cout << "  bytefetch download URL [filename]\n\n";
 
-            std::cout << "  bytefetch explore URL [folder-prefix]\n";
+            std::cout << "  bytefetch explore URL [folder-prefix]\n\n";
 
-            std::cout << "\n";
+            std::cout << "  bytefetch extract URL --file FILE_PATH\n\n";
+
+            std::cout << "  bytefetch extract URL --folder FOLDER_PATH\n\n";
         }
 
         // Check HTTP Range support
@@ -58,7 +60,7 @@ int main(int argc, char** argv) {
             bytefetch::probe(argv[2]);
         }
 
-        // Download complete files
+        // Download complete file
         else if (
             cmd == "download" &&
             (argc == 3 || argc == 4)
@@ -80,6 +82,42 @@ int main(int argc, char** argv) {
                 argv[2],
                 argc == 4 ? argv[3] : ""
             );
+        }
+
+        // Selective ZIP extraction
+        else if (cmd == "extract" && argc == 5) {
+
+            std::string url = argv[2];
+            std::string option = argv[3];
+            std::string target = argv[4];
+
+            // Download individual file
+            if (option == "--file") {
+
+                bytefetch::extract(
+                    url,
+                    target,
+                    false
+                );
+            }
+
+            // Download complete folder
+            else if (option == "--folder") {
+
+                bytefetch::extract(
+                    url,
+                    target,
+                    true
+                );
+            }
+
+            else {
+
+                std::cerr
+                    << "Invalid option. Use --file or --folder\n";
+
+                status = 2;
+            }
         }
 
         // Invalid command

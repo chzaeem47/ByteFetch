@@ -644,3 +644,446 @@ void explore(
 }
 
 }
+#include <zlib.h>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+
+namespace bytefetch {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+// Validate extraction paths
+void checkPath(View name) {
+
+    if (name.empty() ||
+        name.front() == '/' ||
+        name.find_first_of("\\:") != View::npos ||
+        name.find("//") != View::npos ||
+        std::count(name.begin(), name.end(), '/') > 64) {
+
+        throw Error("Unsafe ZIP path");
+    }
+
+    for (unsigned char ch : name) {
+
+        if (ch < 32 || ch == 127) {
+
+            throw Error("Invalid filename");
+        }
+    }
+
+    for (const auto& part : fs::path(name)) {
+
+        if (part == ".." || part == ".") {
+
+            throw Error("Unsafe ZIP path");
+        }
+    }
+}
+
+// Decompression engine
+struct Inflater {
+
+    z_stream stream{};
+
+    Inflater() {
+
+        if (inflateInit2(&stream, -MAX_WBITS) != Z_OK) {
+
+            throw Error("Cannot initialize decompression");
+        }
+    }
+
+    ~Inflater() {
+
+        inflateEnd(&stream);
+    }
+};
+
+// Download and extract an individual file
+void saveEntry(
+    Remote& remote,
+    const Entry& e,
+    U expectedCRC,
+    U directoryStart,
+    const fs::path& path
+) {
+
+    if (e.flags & 1) {
+
+        throw Error("Encrypted files are unsupported");
+    }
+
+    if (e.method != 0 && e.method != 8) {
+
+        throw Error("Only Store and Deflate are supported");
+    }
+
+    // Read local ZIP header
+    auto local = remote.read(e.offset, 30);
+
+    U nameSize = field(local, 26);
+    U extraSize = field(local, 28);
+
+    U headerSize = 30 + nameSize + extraSize;
+
+    if (field(local, 0, 4) != 0x04034b50 ||
+        field(local, 8) != e.method ||
+        field(local, 6) != e.flags ||
+        nameSize != e.name.size() ||
+        headerSize > directoryStart - e.offset ||
+        e.packed > directoryStart - e.offset - headerSize) {
+
+        throw Error("Invalid local ZIP header");
+    }
+
+    if (remote.read(e.offset + 30, nameSize) != e.name) {
+
+        throw Error("ZIP filename mismatch");
+    }
+
+    // Create destination directories
+    fs::create_directories(path.parent_path());
+
+    if (fs::exists(path)) {
+
+        throw Error("Duplicate ZIP path");
+    }
+
+    // Open output file
+    std::ofstream out;
+
+    out.exceptions(
+        std::ios::badbit |
+        std::ios::failbit
+    );
+
+    out.open(path, std::ios::binary);
+
+    U written = 0;
+
+    uLong crc = crc32(0, Z_NULL, 0);
+
+    // Write and verify extracted data
+    auto emit = [&](const Bytef* buffer, unsigned length) {
+
+        if (length > e.original - written) {
+
+            throw Error("Output exceeds declared size");
+        }
+
+        out.write(
+            reinterpret_cast<const char*>(buffer),
+            length
+        );
+
+        crc = crc32(crc, buffer, length);
+
+        written += length;
+    };
+
+    Inflater inflater;
+
+    auto& s = inflater.stream;
+
+    Bytef output[65536];
+
+    bool ended = false;
+
+    U consumed = 0;
+
+    // Download compressed content in 4 MiB chunks
+    while (consumed < e.packed) {
+
+        U n = std::min<U>(
+            4ULL << 20,
+            e.packed - consumed
+        );
+
+        auto chunk = remote.read(
+            e.offset + headerSize + consumed,
+            n
+        );
+
+        consumed += n;
+
+        auto bytes = reinterpret_cast<Bytef*>(
+            chunk.data()
+        );
+
+        // Uncompressed ZIP entries
+        if (e.method == 0) {
+
+            emit(bytes, static_cast<unsigned>(n));
+
+            continue;
+        }
+
+        // Deflate compressed entries
+        s.next_in = bytes;
+
+        s.avail_in = static_cast<uInt>(n);
+
+        do {
+
+            s.next_out = output;
+
+            s.avail_out = sizeof(output);
+
+            int result = inflate(&s, Z_NO_FLUSH);
+
+            unsigned produced =
+                sizeof(output) - s.avail_out;
+
+            if (produced) {
+
+                emit(output, produced);
+            }
+
+            if (result == Z_STREAM_END) {
+
+                if (s.avail_in || consumed != e.packed) {
+
+                    throw Error(
+                        "Unexpected trailing compressed data"
+                    );
+                }
+
+                ended = true;
+
+                break;
+            }
+
+            if (result == Z_BUF_ERROR && !s.avail_in) {
+
+                break;
+            }
+
+            if (result != Z_OK) {
+
+                throw Error("Invalid Deflate stream");
+            }
+
+        } while (s.avail_in || !s.avail_out);
+    }
+
+    out.close();
+
+    // CRC32 and file size verification
+    if ((e.method == 8 && !ended) ||
+        written != e.original ||
+        crc != expectedCRC) {
+
+        throw Error(
+            "File size or CRC32 verification failed"
+        );
+    }
+}
+
+} // namespace
+
+// Main selective extraction function
+void extract(
+    const std::string& url,
+    const std::string& target,
+    bool isFolder
+) {
+
+    checkPath(target);
+
+    std::string key = target;
+
+    if (isFolder && !key.ends_with('/')) {
+
+        key += '/';
+    }
+
+    std::cout << "\nConnecting to remote archive...\n";
+
+    Remote remote(url);
+
+    auto index = locate(remote);
+
+    auto data = remote.read(
+        index.offset,
+        index.bytes
+    );
+
+    auto entries = parse(data, index);
+
+    struct Item {
+
+        Entry entry;
+
+        U crc;
+    };
+
+    std::vector<Item> selected;
+
+    U cursor = 0;
+    U total = 0;
+
+    // Initial extraction safety limit: 2 GiB
+    constexpr U maxOutput = 2ULL << 30;
+
+    // Find selected files
+    for (const auto& e : entries) {
+
+        U crc = field(data, cursor + 16, 4);
+
+        cursor += 46 +
+                  e.name.size() +
+                  field(data, cursor + 30) +
+                  field(data, cursor + 32);
+
+        if (isFolder
+                ? !e.name.starts_with(key)
+                : e.name != key) {
+
+            continue;
+        }
+
+        checkPath(e.name);
+
+        if (selected.size() >= 10000 ||
+            e.original > maxOutput - total) {
+
+            throw Error(
+                "Selection exceeds 10000 entries or 2 GiB"
+            );
+        }
+
+        total += e.original;
+
+        selected.push_back({e, crc});
+    }
+
+    if (selected.empty()) {
+
+        throw Error("No matching ZIP entry");
+    }
+
+    std::cout << "Selected entries: "
+              << selected.size()
+              << "\n";
+
+    std::cout << "Starting selective download...\n\n";
+
+    fs::create_directories("downloads");
+
+    if (fs::is_symlink("downloads")) {
+
+        throw Error("Use a local downloads folder");
+    }
+
+    if (fs::space("downloads").available < total) {
+
+        throw Error("Insufficient disk space");
+    }
+
+    // Create a unique destination directory
+    char folder[] = "downloads/ByteFetch-XXXXXX";
+
+    if (!mkdtemp(folder)) {
+
+        throw Error("Cannot create output folder");
+    }
+
+    U count = 0;
+
+    try {
+
+        for (const auto& item : selected) {
+
+            const auto& e = item.entry;
+
+            auto path =
+                fs::path(folder) / fs::path(e.name);
+
+            // Preserve original folder structure
+            if (e.name.ends_with('/')) {
+
+                fs::create_directories(path);
+
+                continue;
+            }
+
+            saveEntry(
+                remote,
+                e,
+                item.crc,
+                index.offset,
+                path
+            );
+
+            ++count;
+
+            std::cout << "[CRC OK] "
+                      << e.name
+                      << '\n';
+        }
+
+    } catch (...) {
+
+        // Remove incomplete extraction
+        std::error_code ec;
+
+        fs::remove_all(folder, ec);
+
+        if (ec) {
+
+            std::cerr << "Incomplete output in "
+                      << folder
+                      << '\n';
+        }
+
+        throw;
+    }
+
+    // Display download statistics
+    std::cout << "\n========================================\n";
+
+    std::cout << "       EXTRACTION COMPLETED\n";
+
+    std::cout << "========================================\n";
+
+    std::cout << "Files downloaded: "
+              << count
+              << '\n';
+
+    std::cout << "Saved in: "
+              << folder
+              << '\n';
+
+    std::cout << "Original archive size: "
+              << remote.total
+              << " bytes\n";
+
+    std::cout << "Actual payload downloaded: "
+              << remote.transferred
+              << " bytes\n";
+
+    std::cout << "Extracted size: "
+              << total
+              << " bytes\n";
+
+    double savings =
+        100.0 * (
+            1.0 -
+            static_cast<double>(remote.transferred) /
+            static_cast<double>(remote.total)
+        );
+
+    std::cout << "Payload savings: "
+              << std::fixed
+              << std::setprecision(2)
+              << savings
+              << "%\n";
+
+    std::cout << "========================================\n";
+}
+
+}
