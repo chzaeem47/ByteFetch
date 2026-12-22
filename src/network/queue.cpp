@@ -19,6 +19,13 @@
 #include <string>
 #include <strings.h>
 
+#include <future>
+#include <mutex>
+#include <map>
+#include <set>
+#include <syncstream>
+#include <algorithm>
+
 namespace bytefetch {
 
 namespace {
@@ -107,6 +114,185 @@ struct Descriptor {
 string part(const string& id) {
     return "downloads/.queue/" + id + ".part";
 }
+
+
+// Phase 8 - Shared bandwidth scheduler
+
+struct Bandwidth {
+
+    using Clock = chrono::steady_clock;
+
+    struct Flow {
+
+        size_t need = 0;
+        size_t bytes = 0;
+
+        int weight = 3;
+
+        double credit = 0;
+
+        Clock::time_point poll{};
+        Clock::time_point report = Clock::now();
+    };
+
+    mutex guard;
+
+    map<string, Flow> flows;
+
+    double rate = 0;
+    double tokens = 0;
+
+    Clock::time_point last = Clock::now();
+
+    // Refill tokens and distribute available bandwidth
+    void distribute() {
+
+        auto now = Clock::now();
+
+        tokens = min(
+            max(1024.0, rate / 20),
+            tokens + rate *
+            chrono::duration<double>(now - last).count()
+        );
+
+        last = now;
+
+        while (tokens >= 1024) {
+
+            Flow* best = nullptr;
+
+            int total = 0;
+
+            for (auto& [id, f] : flows) {
+
+                if (f.need) {
+
+                    total += f.weight;
+
+                    if (!best || f.credit > best->credit) {
+                        best = &f;
+                    }
+                }
+            }
+
+            if (!best) break;
+
+            size_t n = min<size_t>(
+                1024,
+                best->need
+            );
+
+            for (auto& [id, f] : flows) {
+
+                if (f.need) {
+
+                    f.credit +=
+                        double(n) * f.weight / total;
+                }
+            }
+
+            best->credit -= n;
+            best->need -= n;
+
+            tokens -= n;
+        }
+    }
+
+    // Request permission to process incoming bytes
+    bool take(
+        Database& db,
+        const string& id,
+        size_t n
+    ) {
+
+        unique_lock lock(guard);
+
+        auto& f = flows[id];
+
+        f.need = n;
+
+        while (f.need) {
+
+            auto now = Clock::now();
+
+            // Refresh priority and job status
+            if (now >= f.poll) {
+
+                lock.unlock();
+
+                auto r = db.query(
+                    "SELECT COALESCE(p.level,'medium') "
+                    "FROM jobs j "
+                    "LEFT JOIN priorities p "
+                    "ON p.job=j.id "
+                    "WHERE j.id=? AND state='running'",
+                    {id}
+                );
+
+                lock.lock();
+
+                if (r.empty()) {
+
+                    f.need = 0;
+                    return false;
+                }
+
+                f.weight =
+                    r[0][0] == "high" ? 6 :
+                    r[0][0] == "low" ? 1 : 3;
+
+                f.poll =
+                    now + chrono::milliseconds(100);
+            }
+
+            if (rate == 0) {
+
+                f.need = 0;
+
+            } else {
+
+                distribute();
+            }
+
+            if (f.need) {
+
+                lock.unlock();
+
+                this_thread::sleep_for(
+                    chrono::milliseconds(3)
+                );
+
+                lock.lock();
+            }
+        }
+
+        f.bytes += n;
+
+        auto now = Clock::now();
+
+        double sec =
+            chrono::duration<double>(
+                now - f.report
+            ).count();
+
+        // Live speed monitoring
+        if (sec >= 1) {
+
+            osyncstream(cout)
+                << "[speed] #" << id
+                << " "
+                << long(f.bytes / 1024.0 / sec)
+                << " KiB/s"
+                << endl;
+
+            f.bytes = 0;
+            f.report = now;
+        }
+
+        return true;
+    }
+
+} bandwidth;
 
 struct Transfer {
 
@@ -300,6 +486,12 @@ struct Transfer {
                  static_cast<long long>(n) >
                  t.expected - t.received)
             ) {
+                return 0;
+            }
+
+            if (!bandwidth.take(t.db, t.id, n)) {
+
+                t.stopped = true;
                 return 0;
             }
 
@@ -594,7 +786,51 @@ void queueCommand(int argc, char** argv) {
         "bytes INTEGER DEFAULT 0)"
     );
 
+    db.query(
+        "CREATE TABLE IF NOT EXISTS priorities("
+        "job INTEGER PRIMARY KEY,"
+        "level TEXT)"
+    );
+
     string cmd = argv[2];
+
+    if (cmd == "priority" && argc == 5) {
+
+        string level = argv[4];
+
+        if (
+            level != "high" &&
+            level != "medium" &&
+            level != "low"
+        ) {
+            throw runtime_error(
+                "Use high, medium or low"
+            );
+        }
+
+        db.query(
+            "INSERT OR REPLACE INTO priorities(job,level) "
+            "SELECT id,? FROM jobs "
+            "WHERE id=? AND state IN "
+            "('queued','running','paused','failed')",
+            {level, argv[3]}
+        );
+
+        if (!sqlite3_changes(db.db)) {
+
+            throw runtime_error(
+                "Unknown or finished job"
+            );
+        }
+
+        cout << "[OK] Priority #"
+             << argv[3]
+             << " = "
+             << level
+             << endl;
+
+        return;
+    }
 
     if (cmd == "add" && argc == 5) {
 
@@ -634,11 +870,11 @@ void queueCommand(int argc, char** argv) {
 
     else if (cmd == "list" && argc == 3) {
 
-        cout << "\nID\tSTATE\t\tBYTES\t\tNAME\n";
+        cout << "\nID\tSTATE\t\tBYTES\t\tPRIORITY\tNAME\n";
 
         for (auto& r : db.query(
-            "SELECT id,state,bytes,name "
-            "FROM jobs ORDER BY id"
+            "SELECT id,state,bytes,name,COALESCE(level,'medium') "
+            "FROM jobs LEFT JOIN priorities ON job=id ORDER BY id"
         )) {
 
             error_code ec;
@@ -649,7 +885,7 @@ void queueCommand(int argc, char** argv) {
                  << r[1] << "\t\t"
                  << (ec ? r[2] : to_string(size))
                  << "\t\t"
-                 << r[3] << '\n';
+                 << r[4] << '\t' << r[3] << '\n';
         }
     }
 
@@ -714,7 +950,7 @@ void queueCommand(int argc, char** argv) {
         cout << "[OK] " << cmd << " #" << id << endl;
     }
 
-    else if (cmd == "run" && argc == 3) {
+    else if (cmd == "run" && (argc == 3 || argc == 4)) {
 
         Descriptor lock{
             open(
@@ -765,46 +1001,170 @@ void queueCommand(int argc, char** argv) {
             "WHERE state='running'"
         );
 
-        bool failed = false;
 
-        while (true) {
 
-            auto rows = db.query(
-                "SELECT id,url,name FROM jobs "
-                "WHERE state='queued' "
-                "ORDER BY id LIMIT 1"
-            );
+        // Configure the shared bandwidth limit
 
-            if (rows.empty()) break;
+        if (argc == 4) {
 
-            auto id = rows[0][0];
+            string v = argv[3];
 
-            db.query(
-                "UPDATE jobs SET state='running' "
-                "WHERE id=? AND state='queued'",
-                {id}
-            );
+            if (
+                v.empty() ||
+                v.size() > 7 ||
+                v.find_first_not_of("0123456789")
+                    != string::npos ||
+                stoi(v) < 16 ||
+                stoi(v) > 1048576
+            ) {
 
-            if (!sqlite3_changes(db.db)) continue;
-
-            try {
-
-                if (downloadJob(db, rows[0])) {
-                    continue;
-                }
-
-            } catch (const exception& e) {
-
-                cerr << e.what() << endl;
+                throw runtime_error(
+                    "Use 16 to 1048576 KiB/s"
+                );
             }
 
-            db.query(
-                "UPDATE jobs SET state='failed' "
-                "WHERE id=? AND state='running'",
-                {id}
-            );
+            bandwidth.rate = 1024.0 * stoi(v);
 
-            failed = true;
+            cout << "\nBandwidth limit: "
+                 << v << " KiB/s" << endl;
+
+        } else {
+
+            cout << "\nBandwidth limit: Unlimited"
+                 << endl;
+        }
+
+        cout << "Maximum workers: 4\n" << endl;
+
+        mutex claims;
+
+        set<string> busy;
+
+        // Each worker owns a separate SQLite connection
+
+        auto worker = [&]() {
+
+            Database local;
+
+            if (sqlite3_open(
+                "downloads/.queue/history.db",
+                &local.db
+            ) != SQLITE_OK) {
+
+                throw runtime_error(
+                    "Cannot open queue"
+                );
+            }
+
+            sqlite3_busy_timeout(local.db, 5000);
+
+            bool error = false;
+
+            while (true) {
+
+                vector<string> job;
+
+                // Claim a queued job safely
+
+                {
+                    lock_guard hold(claims);
+
+                    auto rows = local.query(
+                        "SELECT id,url,name FROM jobs "
+                        "WHERE state='queued' "
+                        "ORDER BY id LIMIT 5"
+                    );
+
+                    for (auto& r : rows) {
+
+                        if (!busy.contains(r[0])) {
+
+                            local.query(
+                                "UPDATE jobs "
+                                "SET state='running' "
+                                "WHERE id=? "
+                                "AND state='queued'",
+                                {r[0]}
+                            );
+
+                            if (sqlite3_changes(local.db)) {
+
+                                job = r;
+
+                                busy.insert(r[0]);
+
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (job.empty()) {
+                    return error;
+                }
+
+                bool ok = false;
+
+                try {
+
+                    ok = downloadJob(local, job);
+
+                } catch (const exception& e) {
+
+                    osyncstream(cerr)
+                        << e.what()
+                        << endl;
+                }
+
+                if (!ok) {
+
+                    local.query(
+                        "UPDATE jobs SET state='failed' "
+                        "WHERE id=? AND state='running'",
+                        {job[0]}
+                    );
+
+                    error = true;
+                }
+
+                // Remove completed flow from scheduler
+
+                {
+                    lock_guard hold(bandwidth.guard);
+
+                    bandwidth.flows.erase(job[0]);
+                }
+
+                // Release job ownership
+
+                {
+                    lock_guard hold(claims);
+
+                    busy.erase(job[0]);
+                }
+            }
+        };
+
+        // Start four concurrent workers
+
+        vector<future<bool>> tasks;
+
+        for (int i = 0; i < 4; i++) {
+
+            tasks.push_back(
+                async(launch::async, worker)
+            );
+        }
+
+        bool failed = false;
+
+        // Wait for workers to finish
+
+        for (auto& task : tasks) {
+
+            if (task.get()) {
+                failed = true;
+            }
         }
 
         if (failed) {

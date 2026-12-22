@@ -26,7 +26,7 @@ int main(int argc, char** argv) {
         if (cmd == "--help" || cmd == "-h") {
 
             std::cout
-                << "ByteFetch 0.7 | libcurl "
+                << "ByteFetch 0.8 | libcurl "
                 << curl_version_info(CURLVERSION_NOW)->version
                 << " | zlib "
                 << zlibVersion()
@@ -34,7 +34,7 @@ int main(int argc, char** argv) {
 
                 << "bytefetch queue add URL FILENAME\n"
                 << "bytefetch queue list\n"
-                << "bytefetch queue run\n"
+                << "bytefetch queue run [KiB/s]\nbytefetch queue priority ID high|medium|low\n"
                 << "bytefetch queue pause ID\n"
                 << "bytefetch queue resume ID\n"
                 << "bytefetch queue cancel ID\n"

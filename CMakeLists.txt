@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(ByteFetch VERSION 0.7.0 LANGUAGES CXX)
+project(ByteFetch VERSION 0.8.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -152,6 +152,25 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(
         queue
         PROPERTIES TIMEOUT 30
+    )
+
+endif()
+
+
+# Phase 8 - Bandwidth scheduling tests
+
+if(Python3_Interpreter_FOUND)
+
+    add_test(
+        NAME bandwidth
+        COMMAND ${Python3_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/speed_test.py"
+        $<TARGET_FILE:bytefetch>
+    )
+
+    set_tests_properties(
+        bandwidth
+        PROPERTIES TIMEOUT 25
     )
 
 endif()
