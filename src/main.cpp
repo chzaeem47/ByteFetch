@@ -9,7 +9,47 @@
 #include <stdexcept>
 #include <string>
 
+#include <unistd.h>
+#include <vector>
+
 int main(int argc, char** argv) {
+
+    if (
+        argc > 1 &&
+        (
+            std::string(argv[1]) == "remove-bg" ||
+            std::string(argv[1]) == "compress"
+        )
+    ) {
+
+        char py[] =
+            MEDIA_ROOT "/.media/bin/python";
+
+        char script[] =
+            MEDIA_ROOT "/media/tools.py";
+
+        std::vector<char*> args {
+            py,
+            script
+        };
+
+        args.insert(
+            args.end(),
+            argv + 1,
+            argv + argc
+        );
+
+        args.push_back(nullptr);
+
+        execv(py, args.data());
+
+        std::cerr
+            << "Media environment missing."
+            << std::endl;
+
+        return 1;
+    }
+
 
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
         return 1;
@@ -26,13 +66,13 @@ int main(int argc, char** argv) {
         if (cmd == "--help" || cmd == "-h") {
 
             std::cout
-                << "ByteFetch 0.8 | libcurl "
+                << "ByteFetch 0.9 | libcurl "
                 << curl_version_info(CURLVERSION_NOW)->version
                 << " | zlib "
                 << zlibVersion()
                 << "\n\n"
 
-                << "bytefetch queue add URL FILENAME\n"
+                << "bytefetch remove-bg PHOTO\nbytefetch compress FILE 200KB\nbytefetch queue add URL FILENAME\n"
                 << "bytefetch queue list\n"
                 << "bytefetch queue run [KiB/s]\nbytefetch queue priority ID high|medium|low\n"
                 << "bytefetch queue pause ID\n"

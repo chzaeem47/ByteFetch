@@ -35,3 +35,7 @@ dist/
 # Logs
 *.logByteFetch-Resume.sh
 ByteFetch-Resume.sh
+
+/.media/
+__pycache__/
+*.pyc

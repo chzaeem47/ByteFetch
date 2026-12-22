@@ -174,3 +174,23 @@ if(Python3_Interpreter_FOUND)
     )
 
 endif()
+
+
+# Phase 9 - Offline media processing
+
+target_compile_definitions(
+    bytefetch PRIVATE
+    MEDIA_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+add_test(
+    NAME media
+    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/.media/bin/python"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/media_test.py"
+    $<TARGET_FILE:bytefetch>
+)
+
+set_tests_properties(
+    media
+    PROPERTIES TIMEOUT 120
+)
