@@ -1,17 +1,16 @@
 #include "http.hpp"
 #include "explorer.hpp"
+#include "github.hpp"
 
 #include <curl/curl.h>
 #include <zlib.h>
 #include <iostream>
+#include <stdexcept>
 #include <string>
-#include <exception>
 
 int main(int argc, char** argv) {
 
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
-
-        std::cerr << "Cannot initialize libcurl\n";
         return 1;
     }
 
@@ -19,48 +18,43 @@ int main(int argc, char** argv) {
 
     try {
 
-        const std::string cmd =
+        std::string cmd =
             argc > 1 ? argv[1] : "--help";
 
-        // Display available commands
+        // Display commands
         if (cmd == "--help" || cmd == "-h") {
 
-            std::cout << "\n";
-            std::cout << "========================================\n";
-            std::cout << "              BYTEFETCH                 \n";
-            std::cout << "       Intelligent Download Manager     \n";
-            std::cout << "========================================\n";
+            std::cout
+                << "ByteFetch 0.5 | libcurl "
+                << curl_version_info(CURLVERSION_NOW)->version
+                << " | zlib "
+                << zlibVersion()
+                << "\n\n"
 
-            std::cout << "\nVersion: 0.4\n";
+                << "bytefetch probe URL\n"
 
-            std::cout << "libcurl: "
-                      << curl_version_info(CURLVERSION_NOW)->version
-                      << '\n';
+                << "bytefetch download URL [filename]\n"
 
-            std::cout << "zlib: "
-                      << zlibVersion()
-                      << "\n\n";
+                << "bytefetch explore URL [prefix]\n"
 
-            std::cout << "Available Commands:\n\n";
+                << "bytefetch extract URL --file PATH\n"
 
-            std::cout << "  bytefetch probe URL\n\n";
+                << "bytefetch extract URL --folder PATH\n"
 
-            std::cout << "  bytefetch download URL [filename]\n\n";
+                << "bytefetch github list REPO [PATH] [BRANCH]\n"
 
-            std::cout << "  bytefetch explore URL [folder-prefix]\n\n";
+                << "bytefetch github file REPO PATH [BRANCH]\n"
 
-            std::cout << "  bytefetch extract URL --file FILE_PATH\n\n";
-
-            std::cout << "  bytefetch extract URL --folder FOLDER_PATH\n\n";
+                << "bytefetch github folder REPO PATH [BRANCH]\n";
         }
 
-        // Check HTTP Range support
+        // HTTP Range detection
         else if (cmd == "probe" && argc == 3) {
 
             bytefetch::probe(argv[2]);
         }
 
-        // Download complete file
+        // Direct file downloading
         else if (
             cmd == "download" &&
             (argc == 3 || argc == 4)
@@ -72,7 +66,7 @@ int main(int argc, char** argv) {
             );
         }
 
-        // Explore remote ZIP archive
+        // ZIP exploration
         else if (
             cmd == "explore" &&
             (argc == 3 || argc == 4)
@@ -87,51 +81,87 @@ int main(int argc, char** argv) {
         // Selective ZIP extraction
         else if (cmd == "extract" && argc == 5) {
 
-            std::string url = argv[2];
             std::string option = argv[3];
-            std::string target = argv[4];
 
-            // Download individual file
-            if (option == "--file") {
+            if (option != "--file" &&
+                option != "--folder") {
 
-                bytefetch::extract(
-                    url,
-                    target,
-                    false
+                throw std::runtime_error(
+                    "Use --file or --folder"
                 );
             }
 
-            // Download complete folder
-            else if (option == "--folder") {
+            bytefetch::extract(
+                argv[2],
+                argv[4],
+                option == "--folder"
+            );
+        }
 
-                bytefetch::extract(
+        // GitHub functionality
+        else if (
+            cmd == "github" &&
+            argc >= 4 &&
+            argc <= 6
+        ) {
+
+            std::string action = argv[2];
+            std::string url = argv[3];
+
+            std::string path =
+                argc >= 5 ? argv[4] : "";
+
+            std::string branch =
+                argc == 6 ? argv[5] : "";
+
+            // Explore GitHub repository
+            if (action == "list") {
+
+                bytefetch::githubExplore(
                     url,
-                    target,
-                    true
+                    branch,
+                    path
+                );
+            }
+
+            // Download individual GitHub file
+            else if (action == "file") {
+
+                bytefetch::githubDownloadFile(
+                    url,
+                    branch,
+                    path
+                );
+            }
+
+            // Download complete GitHub folder
+            else if (action == "folder") {
+
+                bytefetch::githubDownloadFolder(
+                    url,
+                    branch,
+                    path
                 );
             }
 
             else {
 
-                std::cerr
-                    << "Invalid option. Use --file or --folder\n";
-
-                status = 2;
+                throw std::runtime_error(
+                    "Use list, file or folder"
+                );
             }
         }
 
-        // Invalid command
         else {
 
-            std::cerr
-                << "Invalid arguments. Run bytefetch --help\n";
-
-            status = 2;
+            throw std::runtime_error(
+                "Invalid arguments. Run bytefetch --help"
+            );
         }
 
     } catch (const std::exception& e) {
 
-        std::cerr << "\nByteFetch Error: "
+        std::cerr << "ByteFetch error: "
                   << e.what()
                   << '\n';
 

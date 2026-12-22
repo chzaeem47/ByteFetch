@@ -1,12 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(ByteFetch VERSION 0.3.0 LANGUAGES CXX)
+project(ByteFetch VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Required libraries
+# Required dependencies
 find_package(PkgConfig REQUIRED)
 
 pkg_check_modules(
@@ -16,16 +16,30 @@ pkg_check_modules(
 find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
 
+# JSON library
+find_path(JSON_INCLUDE_DIR nlohmann/json.hpp)
+
+if(NOT JSON_INCLUDE_DIR)
+
+    message(
+        FATAL_ERROR
+        "Install nlohmann-json3-dev"
+    )
+
+endif()
+
 # Source files
 add_executable(bytefetch
     src/main.cpp
     src/network/http.cpp
     src/archive/explorer.cpp
+    src/github/github.cpp
 )
 
-# Header files
+# Header directories
 target_include_directories(bytefetch PRIVATE
     include
+    ${JSON_INCLUDE_DIR}
 )
 
 # Compiler warnings
@@ -54,13 +68,37 @@ find_package(Python3 COMPONENTS Interpreter)
 
 if(Python3_Interpreter_FOUND)
 
-    add_test(
-        NAME http
-        COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/http_test.py
-        $<TARGET_FILE:bytefetch>
-    )
+    foreach(test IN ITEMS http archive)
 
-    set_tests_properties(http PROPERTIES TIMEOUT 30)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${test}_test.py")
+
+            add_test(
+                NAME ${test}
+                COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/${test}_test.py"
+                $<TARGET_FILE:bytefetch>
+            )
+
+            set_tests_properties(
+                ${test}
+                PROPERTIES TIMEOUT 30
+            )
+
+        endif()
+
+    endforeach()
 
 endif()
+
+# Invalid path rejection test
+add_test(
+    NAME reject_path
+    COMMAND bytefetch github file
+    https://github.com/a/b
+    ../bad
+)
+
+set_tests_properties(
+    reject_path
+    PROPERTIES WILL_FAIL TRUE
+)
