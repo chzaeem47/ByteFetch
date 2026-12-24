@@ -1,6 +1,8 @@
 import React,{useState,useEffect} from 'react'
 import {job,request,size} from './api'
-export function BrowserTool({github}) {
+import ZipExplorer from './ZipExplorer'
+export function BrowserTool({github}) { return github ? <LegacyBrowserTool github={true}/> : <ZipExplorer/> }
+function LegacyBrowserTool({github}) {
  const [url,U]=useState(''),[path,P]=useState(''),[entries,E]=useState([]),[busy,B]=useState(false),[status,S]=useState('')
  async function work(mode,selected){
    B(true);S('Working…')

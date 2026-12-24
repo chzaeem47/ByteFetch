@@ -16,6 +16,10 @@
 
 #include <iostream>
 #include <map>
+#include <vector>
+#include <mutex>
+#include <stdexcept>
+#include <cerrno>
 
 using namespace std;
 
@@ -126,6 +130,86 @@ json queueList() {
 // VALIDATE API REQUESTS
 // ==========================================
 
+
+// Local file management: do not traverse hidden paths or symlinks.
+bool visiblePart(const string& part) {
+    return !part.empty() && part.front() != '.' &&
+           !part.ends_with(".part") && !part.ends_with(".tmp") &&
+           part.find('\0') == string::npos;
+}
+bool visiblePath(const fs::path& path) {
+    if (path.empty() || path.is_absolute()) return false;
+    for (const auto& part : path)
+        if (!visiblePart(part.string())) return false;
+    return true;
+}
+
+json localFiles() {
+    json rows = json::array();
+    const fs::path root("downloads");
+    if (!fs::exists(root)) return rows;
+    if (fs::is_symlink(root) || !fs::is_directory(root))
+        throw invalid_argument("Unsafe downloads directory");
+    error_code ec;
+    fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+    if (ec) throw runtime_error("Cannot read downloads directory");
+    for (; it != end; it.increment(ec)) {
+        if (ec) throw runtime_error("Cannot read all download files");
+        auto rel = it->path().lexically_relative(root);
+        auto st = it->symlink_status(ec);
+        if (ec) throw runtime_error("Cannot inspect download file");
+        if (!visiblePath(rel) || fs::is_symlink(st)) {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (!fs::is_regular_file(st)) continue;
+        auto bytes = it->file_size(ec);
+        if (ec) throw runtime_error("Cannot read download file size");
+        rows.push_back({{"path", rel.generic_string()}, {"bytes", bytes}});
+        if (rows.size() > 20000) throw runtime_error("Too many files to display");
+    }
+    if (ec) throw runtime_error("Cannot read all download files");
+    return rows;
+}
+
+struct LocalFd {
+    int fd;
+    explicit LocalFd(int value): fd(value) {}
+    ~LocalFd() { if (fd >= 0) close(fd); }
+    LocalFd(const LocalFd&) = delete;
+    LocalFd& operator=(const LocalFd&) = delete;
+    void reset(int value) { if (fd >= 0) close(fd); fd = value; }
+};
+void deleteLocalFile(const string& name) {
+    fs::path rel(name);
+    if (!visiblePath(rel) || name.find('\0') != string::npos)
+        throw invalid_argument("Invalid download file path");
+    LocalFd dir(open("downloads", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (dir.fd < 0) throw runtime_error("Downloads directory unavailable");
+    for (const auto& component : rel.parent_path()) {
+        int next = openat(dir.fd, component.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (next < 0) throw invalid_argument("Unsafe or missing download folder");
+        dir.reset(next);
+    }
+    auto leaf = rel.filename().string();
+    struct stat st{};
+    if (fstatat(dir.fd, leaf.c_str(), &st, AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode))
+        throw invalid_argument("Only existing regular downloaded files can be deleted");
+    if (unlinkat(dir.fd, leaf.c_str(), 0))
+        throw runtime_error("Could not delete download file");
+}
+
+json localFileJob(const Args& args) {
+    try {
+        if (args[0] == "files-list")
+            return {{"state","done"},{"output",localFiles().dump(-1,' ',false,json::error_handler_t::replace)},{"truncated",false}};
+        deleteLocalFile(args.at(1));
+        return {{"state","done"},{"output","Deleted " + args.at(1)},{"truncated",false}};
+    } catch (const exception& e) {
+        return {{"state","failed"},{"output",e.what()},{"truncated",false}};
+    }
+}
+
 Args command(const json& body) {
 
     auto get = [&](string key) {
@@ -146,6 +230,9 @@ Args command(const json& body) {
     };
 
     string a = get("action");
+
+    if (a == "files-list") return {a};
+    if (a == "files-delete") return {a, get("path")};
 
     // Add download
 
@@ -305,6 +392,8 @@ Args command(const json& body) {
 // ==========================================
 
 json execute(Args v) {
+    if (v[0] == "files-list" || v[0] == "files-delete") return localFileJob(v);
+    const size_t outputLimit = v[0] == "explore" || v[0] == "github" ? 8 * 1024 * 1024 : 262144;
 
     v.insert(
         v.begin(),
@@ -384,7 +473,7 @@ json execute(Args v) {
         if (n <= 0) break;
 
         if (
-            out.size() + n <= 262144 &&
+            out.size() + static_cast<size_t>(n) <= outputLimit &&
             !truncated
         ) {
 
@@ -577,6 +666,10 @@ int main(int argc, char** argv) {
                     }
                 }
 
+                if (args[0] == "files-delete" && active != 0) {
+                    return send(409, {{"error","Wait for active ByteFetch operations to finish before deleting a file"}});
+                }
+
                 if (
                     active >= 4 ||
                     (
@@ -603,14 +696,17 @@ int main(int argc, char** argv) {
                     jobs.erase(it);
                 }
 
-                jobs.emplace(
-                    ++next,
-                    async(
-                        launch::async,
-                        execute,
-                        move(args)
-                    ).share()
-                );
+                if (args[0] == "files-delete") {
+                    // Run under the API mutex so no new API operation starts during deletion.
+                    promise<json> completed;
+                    completed.set_value(localFileJob(args));
+                    jobs.emplace(++next, completed.get_future().share());
+                } else {
+                    jobs.emplace(
+                        ++next,
+                        async(launch::async, execute, move(args)).share()
+                    );
+                }
 
                 return send(
                     202,

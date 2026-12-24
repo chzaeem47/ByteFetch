@@ -8,7 +8,10 @@ export async function job(fields) {
   const {job:id} = await response.json()
   while (true) {
     const result = await (await request('/api/jobs/'+id)).json()
-    if (result.state === 'done') return result.output
+    if (result.state === 'done') {
+      if (result.truncated) throw Error('Response exceeded the listing limit. Try a smaller archive or folder.')
+      return result.output
+    }
     if (result.state === 'failed') throw Error(result.output || 'Operation failed')
     await new Promise(resolve => setTimeout(resolve,350))
   }
